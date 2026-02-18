@@ -1,14 +1,11 @@
 name: eod
-description: End-of-day cleanup stub — reviews open sessions (wiring in TASK-10 through 13)
+description: End-of-day cleanup — finish, freeze, or hand off all open sessions
 version: "0.1.0-stub"
 
 steps:
-  - name: stub-eod
-    instruction: |
-      End-of-day cleanup is not yet fully wired (TASK-10 through TASK-13 pending).
+  - id: stub-eod
+    prompt: |
+      End-of-day cleanup is not yet fully implemented (TASK-10 through TASK-13 pending).
 
-      For now, output the stub disposition:
-      - No open sessions tracked yet (projector wiring pending — TASK-10)
-      - Full implementation will: enumerate open projector tasks, write CONTEXT-TRANSFER.md for frozen items, launch self-driving sessions for overnight items
-
-      Output: "EOD stub — projector wiring pending."
+      Output this placeholder message:
+      "EOD stub active. Full implementation pending — projector enumeration (TASK-10), finish/freeze/overnight dispositions (TASK-11-13)."

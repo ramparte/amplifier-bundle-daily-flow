@@ -12,13 +12,14 @@ mode:
       - edit_file
       - projector
       - recipes
+      - mode
 
   default_action: allow
 ---
 
 EOD MODE activated. Run the end-of-day cleanup immediately.
 
-1. Call `recipes(operation="execute", recipe_path="daily-flow:recipes/eod.yaml")`
+1. Call `recipes(operation="execute", recipe_path="@daily-flow:recipes/eod.yaml")`
 2. Present the disposition summary
 3. After cleanup is complete, call `mode(operation="clear")`
 

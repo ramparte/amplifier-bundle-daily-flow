@@ -1,35 +1,339 @@
+# =============================================================================
+# CHANGELOG
+# =============================================================================
+#
+# v1.1.0 (2026-02-17):
+#   - NEW FEATURE: Write last_brief_items.json for /dispatch command
+#     * Added build-brief-items step (step 6) — extracts numbered TODAY items
+#       from the synthesized brief into a structured JSON array, calling
+#       projector for each project to look up or derive directory paths
+#     * Added write-brief-items step (step 7) — persists the list to
+#       ~/.amplifier/projector/last_brief_items.json with a timestamp
+#     * /dispatch reads this file to resolve "item 1, 3" → project + dir
+#     * write-timestamp promoted to step 8; step numbering updated
+#
+# v1.0.0 (2026-02-17):
+#   - NEW FEATURE: Full implementation replacing stub v0.1
+#     * Wired all four data sources: projector, attention_firewall,
+#       dev-memory:memory-retrieval, and last_brief.json timestamp
+#     * Context defaults enable graceful degradation per source
+#     * TODAY items numbered for /dispatch command
+#     * Writes brief-start timestamp after synthesis
+#
+# =============================================================================
+
 name: morning-brief
-description: Morning briefing stub — synthesizes daily priorities (data sources wired in subsequent tasks)
-version: "0.1.0-stub"
+description: >
+  Compact morning briefing synthesizing projector status, overnight outcomes,
+  notifications, and parked ideas into a numbered, actionable daily overview.
+  Completes in under 30 seconds. Outputs one structured block — nothing more.
+version: "1.1.0"
+created: "2026-02-17T00:00:00Z"
+tags: ["daily-flow", "morning", "briefing", "productivity"]
+
+# Default values for all data-source outputs.
+# Each step OVERRIDES its variable on success.
+# On failure (on_error: continue), the default remains — keeping synthesis intact.
+context:
+  last_brief_raw: "none"
+  projector_data: "Projector unavailable"
+  notifications_digest: "No new notifications"
+  parked_ideas: "Nothing relevant today"
+  brief_items_json: []  # Populated by build-brief-items; empty list = safe default
 
 steps:
-  - name: output-briefing
-    instruction: |
-      Output the following morning briefing. This is a stub — real data will replace each section as it gets wired in.
 
-      Present this output clearly and exactly:
+  # ── Step 1: Read last brief/EOD timestamp ─────────────────────────────────────
+  # Reads ~/.amplifier/projector/last_brief.json to determine the overnight
+  # cutoff. Outputs raw JSON or "none" if the file doesn't exist yet.
+  - id: read-timestamp
+    type: bash
+    command: cat ~/.amplifier/projector/last_brief.json 2>/dev/null || echo "none"
+    output: last_brief_raw
+    timeout: 5
+    on_error: continue
+
+  # ── Step 2: Projector status + rich project context ───────────────────────────
+  # Calls projector get_status, then fetches notes for the top 3 most-active
+  # projects. Filters recent_outcomes against the overnight cutoff from Step 1.
+  # Falls back gracefully when task_counts are empty (expected right now).
+  - id: get-projector-status
+    agent: foundation:explorer
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Gather morning briefing data from the projector system. Execute these steps:
+
+      STEP A — Overall status:
+      Call projector(operation="get_status"). Capture the full result.
+      NOTE: task_counts will be empty for all projects — that is normal and expected.
+      Use outcome_count and status as the activity signals instead.
+
+      STEP B — Top projects:
+      Identify the 3 most active projects by:
+        - Highest outcome_count  (primary signal)
+        - OR status == "active"  (secondary signal)
+      If all outcome_counts are 0, use up to 5 projects with status=="active".
+
+      STEP C — Project notes:
+      For each top project, call projector(operation="get_project", project="NAME").
+      Extract: name, status, notes field (workstream context), outcome_count.
+
+      STEP D — Overnight filtering:
+      The last brief timestamp raw value is: {{last_brief_raw}}
+      Parse the "timestamp" field from that JSON.
+      If the value is "none", or JSON is missing/unparseable, use "24 hours ago" as cutoff.
+      From the recent_outcomes list in get_status, keep only outcomes AFTER the cutoff.
+      These are the "overnight" items.
+
+      Return a plain-text summary with exactly these labeled sections:
+        PROJECTS:
+          [name] | [status] | [notes, or "no notes"] | outcomes: [N]
+          (one project per line, top 3–5)
+
+        OVERNIGHT:
+          [timestamp] | [project] | [summary]
+          (one per line, or "none" if no outcomes since cutoff)
+
+        ATTENTION:
+          [attention[] signal text, or "none"]
+
+        CUTOFF_USED: [timestamp string or "24 hours ago"]
+    output: projector_data
+    timeout: 25
+    on_error: continue
+
+  # ── Step 3: Notifications digest ──────────────────────────────────────────────
+  # Queries the attention firewall for the last 24 hours and produces a
+  # compact 2–4 line human-readable digest grouped by topic/thread.
+  - id: get-notifications
+    agent: foundation:explorer
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Call attention_firewall(query="timeframe", hours=24).
+
+      Then write a 2–4 line digest. Rules:
+        - Group by thread/topic, NOT message-by-message
+        - Note the source (WhatsApp, system alert, etc.) where useful
+        - Keep it scannable — one topic per line, plain prose
+        - If zero notifications returned → output exactly:   No new notifications
+        - If the tool is unavailable or errors → output exactly:   Notifications unavailable
+
+      Output ONLY the digest text (2–4 lines) or one of the two exact fallback strings above.
+      No preamble. No explanation. No headers.
+    output: notifications_digest
+    timeout: 15
+    on_error: continue
+
+  # ── Step 4: Parked ideas from memory ──────────────────────────────────────────
+  # Delegates to dev-memory:memory-retrieval (NOT a direct tool — must delegate),
+  # then cross-references returned items against active projects for relevance.
+  - id: get-parked-ideas
+    agent: foundation:explorer
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Use the delegate tool to spawn the agent dev-memory:memory-retrieval with this
+      exact instruction:
+        "Search memory store for items tagged parking-lot. Return up to 5 most recent."
+
+      After receiving the results, do the following:
+        1. Take up to the 3 most recent parking-lot items.
+        2. Compare each item against the active project names from this context:
+           {{projector_data}}
+           (Scan the PROJECTS section for project names. Look for matching keywords,
+           project names, or closely related topics in the idea text.)
+        3. Format your output as a list — one item per line:
+             • [full idea text] — fits: [project name, or "unclear"]
+
+      If memory-retrieval returns nothing, or the delegate call fails → output exactly:
+        Nothing relevant today
+
+      Output ONLY the formatted bullet list (max 3 items) or the fallback string above.
+      No preamble. No explanation. No headers.
+    output: parked_ideas
+    timeout: 20
+    on_error: continue
+
+  # ── Step 5a: Capture today's date ──────────────────────────────────────────
+  # Runs a simple bash date command so synthesize-brief has a reliable date string.
+  - id: get-today-date
+    type: bash
+    command: "date '+%b %d %Y'"
+    output: today_date
+    on_error: continue
+
+  # ── Step 5: Synthesize the morning brief ──────────────────────────────────────
+  # Combines all accumulated context into the exact structured briefing format.
+  # TODAY items are numbered starting at 1 for use with /dispatch.
+  - id: synthesize-brief
+    agent: foundation:zen-architect
+    provider_preferences:
+      - provider: anthropic
+        model: claude-sonnet-*
+      - provider: openai
+        model: gpt-4o
+    prompt: |
+      Produce today's morning briefing.
+
+      Output ONLY the briefing block — nothing before it, nothing after it.
+      Reproduce the ════ border lines exactly as shown (36 × ═).
+      Today's date: {{today_date}}
+      Format it as:  Mon DD YYYY  (example: Feb 17 2026)
+
+      ━━━ INPUTS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+      PROJECTOR DATA:
+      {{projector_data}}
+
+      NOTIFICATIONS:
+      {{notifications_digest}}
+
+      PARKED IDEAS:
+      {{parked_ideas}}
+
+      ━━━ REQUIRED OUTPUT FORMAT ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
       ════════════════════════════════════
-      MORNING BRIEFING  (stub v0.1)
+      MORNING BRIEFING  [date here]
       ════════════════════════════════════
 
       OVERNIGHT
-        No overnight sessions tracked yet.
-        (wire: session-sync → TASK-05)
+        ✓ [each completed outcome from projector_data OVERNIGHT section — one per line]
+        ⚠ [any stuck/failed items from ATTENTION section — one per line]
+        (if OVERNIGHT is "none" AND no attention signals → single line:  ✓ No overnight activity)
 
       NOTIFICATIONS
-        Notifications not yet wired.
-        (wire: attention-firewall → TASK-03)
+        [insert notifications_digest content verbatim here]
 
-      TODAY
-        Tasks not yet wired.
-        (wire: projector → TASK-04)
+      TODAY  (numbered for /dispatch)
+        1. [project name] — [what's happening: use notes if available, else status]
+        2. [project name] — [one-phrase status or context]
+        3. [project name] — [one-phrase status or context]
+        (list 3–5 active projects; ALL must be numbered starting at 1)
+        (prefix any blocked/active_no_tasks items with ⚠ before the number)
 
-      PARKED IDEAS
-        Parking lot not yet wired.
-        (wire: dev-memory → TASK-07)
+      PARKED IDEAS  (relevant today)
+        [insert parked_ideas content verbatim here]
 
       ════════════════════════════════════
-      Daily flow v0.1 — stub mode active.
-      Run /brief again once data sources are wired.
+      Type /dispatch 1,3 to open sessions for items 1 and 3.
+      Type /eod when done for the day.
       ════════════════════════════════════
+
+      ━━━ RULES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+      • TODAY items MUST be numbered 1, 2, 3, … — never skip, never un-number
+      • Each TODAY line: "[project] — [one phrase]" — fits on a single line
+      • ⚠ prefix goes BEFORE the number for attention items: "⚠ 2. project — blocked"
+      • Use ✓ for completed/healthy, ⚠ for blocked/stuck/needs attention
+      • If projector_data is "Projector unavailable" → TODAY single line: "⚠ 1. Projector unavailable"
+      • Insert notifications_digest and parked_ideas VERBATIM — do not rewrite them
+      • Do NOT add any text outside the two ════ border lines
+    output: morning_brief
+    timeout: 25
+    on_error: stop
+
+  # ── Step 6: Build structured brief items for /dispatch ────────────────────────
+  # Parses the numbered TODAY items from morning_brief into a JSON array.
+  # Calls projector for each project to retrieve or derive its directory path.
+  # The /dispatch command reads last_brief_items.json to map "item 1, 3" → projects.
+  - id: build-brief-items
+    agent: foundation:explorer
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Extract the numbered TODAY items from the morning brief and build a JSON array.
+
+      MORNING BRIEF:
+      {{morning_brief}}
+
+      PROJECTOR DATA (for enrichment):
+      {{projector_data}}
+
+      Instructions:
+      1. Find the TODAY section in the brief. It contains numbered lines like:
+              1. project-name — notes text
+              2. project-name — notes text
+         Strip any leading ⚠ symbol and whitespace before parsing each line.
+
+      2. For each numbered item, extract:
+         - num: the integer (1, 2, 3, …)
+         - project: the project name (text BEFORE " — ")
+         - notes: the description (text AFTER " — ")
+
+      3. For each project name, call projector(operation="get_project", project="<name>")
+         to retrieve the project record. Look for a "dir", "directory", or "path" field
+         in the record. If none is found, derive the directory as:
+           /home/samschillace/dev/ANext/<project-name>
+
+      4. Output ONLY the JSON array below — no preamble, no explanation, no code fences:
+         [
+           {"num": 1, "project": "project-name", "dir": "/abs/path/to/dir", "notes": "text"},
+           {"num": 2, "project": "project-name", "dir": "/abs/path/to/dir", "notes": "text"}
+         ]
+
+      IMPORTANT: Output ONLY the JSON array starting with [ and ending with ].
+      Do not include any text before or after the array.
+    output: brief_items_json
+    parse_json: true
+    timeout: 25
+    on_error: continue
+
+  # ── Step 7: Write brief items to disk ─────────────────────────────────────────
+  # Persists brief_items_json as last_brief_items.json with a current timestamp.
+  # Uses an env var to pass JSON safely — no shell quoting issues with project names.
+  # Safe to re-run; on_error: continue so a write failure never breaks the brief.
+  - id: write-brief-items
+    type: bash
+    env:
+      BRIEF_ITEMS_JSON: "{{brief_items_json}}"
+    command: |
+      mkdir -p ~/.amplifier/projector
+      python3 << 'PYEOF'
+      import json, os
+      from datetime import datetime, timezone
+      items_raw = os.environ.get("BRIEF_ITEMS_JSON", "[]")
+      try:
+          items = json.loads(items_raw)
+          if not isinstance(items, list):
+              items = []
+      except (json.JSONDecodeError, TypeError):
+          items = []
+      data = {
+          "timestamp": datetime.now(timezone.utc).isoformat(),
+          "items": items
+      }
+      path = os.path.expanduser("~/.amplifier/projector/last_brief_items.json")
+      with open(path, "w") as f:
+          json.dump(data, f, indent=2)
+      print(f"Wrote {len(data['items'])} brief items to {path}")
+      PYEOF
+    timeout: 10
+    on_error: continue
+
+  # ── Step 8: Write brief-start timestamp ───────────────────────────────────────
+  # Records when /brief was last run. The next /brief (and /eod) reads this
+  # file to determine the overnight filtering window.
+  # Note: /eod overwrites this with type "eod" — that's the preferred cutoff.
+  - id: write-timestamp
+    type: bash
+    command: |
+      mkdir -p ~/.amplifier/projector
+      echo '{"timestamp": "'$(date -u +%Y-%m-%dT%H:%M:%SZ)'", "type": "brief"}' \
+        > ~/.amplifier/projector/last_brief.json
+    timeout: 5
+    on_error: continue

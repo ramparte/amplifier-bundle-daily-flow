@@ -1,17 +1,259 @@
+# =============================================================================
+# CHANGELOG
+# =============================================================================
+#
+# v1.0.0 (2026-02-17):
+#   - NEW FEATURE: Full implementation replacing stub v0.1.0-stub
+#     * Reads ~/.amplifier/projector/last_brief_items.json written by /brief
+#     * Resolves item strings ("1, 3" / "1 and 2" / "all") to projects + dirs
+#     * Agent verifies each directory exists before passing to launch step
+#     * Launches tmux sessions via 'new-session -d' (or 'new-window' if inside tmux)
+#     * Skips sessions that already exist by name — no errors on re-dispatch
+#     * Outputs clear per-session attach/switch instructions
+#
+# =============================================================================
+
 name: dispatch
-description: Task dispatch stub — launches tmux sessions for specified items (wiring in TASK-08/09)
-version: "0.1.0-stub"
+description: >
+  Resolves numbered /brief TODAY items to projects and launches Amplifier
+  tmux sessions. Accepts items as "1,3", "1 and 2", or "all". Reads
+  ~/.amplifier/projector/last_brief_items.json written by /brief to map
+  item numbers to project names and directories.
+version: "1.0.0"
+created: "2026-02-17T00:00:00Z"
+tags: ["daily-flow", "dispatch", "tmux", "sessions"]
+
+context:
+  items: ""  # Required: e.g. "1, 3" or "all" or "1 and 2"
 
 steps:
-  - name: stub-dispatch
-    instruction: |
-      Dispatch is not yet fully wired (TASK-08/09 pending).
 
-      For now, output what WOULD be dispatched:
-      "Would dispatch the following items in parallel tmux sessions: {{ context.items }}"
+  # ── Step 1: Read brief items file ──────────────────────────────────────────────
+  # Reads ~/.amplifier/projector/last_brief_items.json written by /brief.
+  # Outputs file contents as raw JSON, or the sentinel "NO_BRIEF_FOUND" if missing.
+  - id: read-brief-items
+    type: bash
+    command: |
+      FILE=~/.amplifier/projector/last_brief_items.json
+      if [ ! -f "$FILE" ]; then
+        echo "NO_BRIEF_FOUND"
+      else
+        cat "$FILE"
+      fi
+    output: brief_items_raw
+    timeout: 5
+    on_error: continue
 
-      The full implementation will:
-      1. Resolve each item to a project directory via projector
-      2. Load CONTEXT-TRANSFER.md for that project
-      3. Run: tmux new-session -d -s amp-dispatch-N -c <dir> "amplifier"
-      4. Output attach instructions
+  # ── Step 2: Resolve item numbers → projects, verify directories ────────────────
+  # Parses context.items ("1, 3" / "all" / "2") against the brief items list.
+  # Verifies each resolved directory exists. Skips missing dirs gracefully.
+  # Outputs structured JSON: {resolved: [...], skipped: [...], error: null|string}
+  - id: resolve-items
+    agent: foundation:explorer
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Resolve the user's requested items from a morning brief to a structured list.
+
+      BRIEF ITEMS FILE CONTENT:
+      {{brief_items_raw}}
+
+      USER'S REQUESTED ITEMS:
+      {{items}}
+
+      ── STEP A: Check for missing brief ────────────────────────────────────────
+      If brief_items_raw is exactly "NO_BRIEF_FOUND" or is empty/blank, output ONLY:
+        {"error": "No briefing found — run /brief first", "resolved": [], "skipped": []}
+      Then stop. Do not proceed to other steps.
+
+      ── STEP B: Parse the items request ────────────────────────────────────────
+      Determine which item numbers to dispatch from "{{items}}":
+        - "all"              → select every item from the brief
+        - "1, 3" or "1,3"   → items 1 and 3
+        - "1 and 2"          → items 1 and 2
+        - "2"                → item 2 only
+      Extract all integers mentioned. Ignore non-numeric tokens.
+
+      ── STEP C: Look up each number in the brief ───────────────────────────────
+      Parse brief_items_raw as JSON. For each requested number, find the matching
+      entry in brief_items_raw["items"] where num == number.
+      If a number has no matching entry, add it to skipped with:
+        {"num": N, "reason": "not in brief"}
+
+      ── STEP D: Verify each directory exists ───────────────────────────────────
+      For each resolved item, use the bash tool to check:
+        test -d "<dir>" && echo "exists" || echo "missing"
+      If the directory is missing, move the item from resolved to skipped with:
+        {"num": N, "reason": "directory not found: <dir>"}
+
+      ── STEP E: Output ─────────────────────────────────────────────────────────
+      Output ONLY this JSON — no preamble, no explanation, no code fences:
+      {
+        "error": null,
+        "resolved": [
+          {"num": 1, "project": "project-name", "dir": "/abs/path", "notes": "text"},
+          ...
+        ],
+        "skipped": [
+          {"num": 2, "reason": "directory not found: /some/path"},
+          ...
+        ]
+      }
+
+      Output ONLY the JSON object. Nothing else.
+    output: resolved_items
+    parse_json: true
+    timeout: 30
+    on_error: continue
+
+  # ── Step 3: Launch tmux sessions ───────────────────────────────────────────────
+  # For each resolved item, launches: tmux new-session -d -s amp-<project> -c <dir> amplifier
+  # If already inside tmux ($TMUX is set), uses new-window instead of new-session.
+  # Skips sessions that already exist by name (tmux has-session check).
+  # Outputs JSON summary: {launched, skipped_sessions, inside_tmux, items, error}
+  - id: launch-sessions
+    type: bash
+    env:
+      RESOLVED_ITEMS_JSON: "{{resolved_items}}"
+    command: |
+      python3 << 'PYEOF'
+      import json, os, subprocess, sys
+
+      raw = os.environ.get("RESOLVED_ITEMS_JSON", "{}")
+      try:
+          data = json.loads(raw)
+      except (json.JSONDecodeError, TypeError):
+          data = {}
+
+      # Pass through any error from the resolve step
+      if isinstance(data, dict) and data.get("error"):
+          print(json.dumps({
+              "error": data["error"],
+              "launched": [], "skipped_sessions": [],
+              "inside_tmux": False, "items": []
+          }))
+          sys.exit(0)
+
+      resolved = data.get("resolved", []) if isinstance(data, dict) else []
+      if not resolved:
+          print(json.dumps({
+              "error": None, "launched": [], "skipped_sessions": [],
+              "inside_tmux": False, "items": []
+          }))
+          sys.exit(0)
+
+      # Detect whether we're already inside a tmux session
+      inside_tmux = bool(os.environ.get("TMUX"))
+      launched = []
+      skipped = []
+
+      for item in resolved:
+          project = item["project"]
+          directory = item["dir"]
+          # Session/window name: amp-<project> with / replaced by -
+          session_name = "amp-" + project.replace("/", "-")
+
+          if inside_tmux:
+              # Already in tmux — open a new window in the current session
+              result = subprocess.run(
+                  ["/usr/bin/tmux", "new-window", "-n", session_name,
+                   "-c", directory, "amplifier"],
+                  capture_output=True, text=True
+              )
+              if result.returncode == 0:
+                  launched.append({"session": session_name, "project": project, "dir": directory})
+              else:
+                  skipped.append({"session": session_name,
+                                  "reason": result.stderr.strip() or "tmux error"})
+          else:
+              # Check if a detached session with this name already exists
+              check = subprocess.run(
+                  ["/usr/bin/tmux", "has-session", "-t", session_name],
+                  capture_output=True
+              )
+              if check.returncode == 0:
+                  # Already running — skip rather than error
+                  skipped.append({"session": session_name, "reason": "already running"})
+              else:
+                  result = subprocess.run(
+                      ["/usr/bin/tmux", "new-session", "-d", "-s", session_name,
+                       "-c", directory, "amplifier"],
+                      capture_output=True, text=True
+                  )
+                  if result.returncode == 0:
+                      launched.append({"session": session_name, "project": project, "dir": directory})
+                  else:
+                      skipped.append({"session": session_name,
+                                      "reason": result.stderr.strip() or "tmux error"})
+
+      print(json.dumps({
+          "error": None,
+          "launched": launched,
+          "skipped_sessions": skipped,
+          "inside_tmux": inside_tmux,
+          "items": resolved
+      }))
+      PYEOF
+    output: launch_result
+    parse_json: true
+    timeout: 30
+    on_error: continue
+
+  # ── Step 4: Output clear attach instructions ───────────────────────────────────
+  # Formats a human-readable summary of launched sessions with attach commands.
+  # Adapts for inside-tmux (select-window) vs outside-tmux (attach) context.
+  - id: output-instructions
+    agent: foundation:zen-architect
+    mode: ANALYZE
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Generate clear tmux session instructions from these dispatch results.
+
+      LAUNCH RESULTS (JSON):
+      {{launch_result}}
+
+      ── RULES ──────────────────────────────────────────────────────────────────
+
+      1. If launch_result.error is non-null, output ONLY that error message. Nothing else.
+
+      2. If both launched and skipped_sessions are empty, output:
+           No sessions launched.
+
+      3. Otherwise produce this exact block (adapt N, project names, session names):
+
+         Launched N sessions:
+
+           1. <project>  →  tmux attach -t <session>
+           2. <project>  →  tmux attach -t <session>
+
+         To see all sessions:  tmux ls
+         To attach to first:   tmux attach -t <first-session>
+         To kill a session:    tmux kill-session -t <session> (repeat for each)
+
+         Or cycle between:     tmux switch-client -n
+
+      4. If inside_tmux is true:
+         - Replace every "tmux attach -t <session>" with "tmux select-window -t <session>"
+         - Replace "To attach to first:" line with:
+             To switch to first:   tmux select-window -t <first-session>
+         - Remove the "Or cycle between" line (already in tmux)
+         - Add at the end: "New windows opened in current tmux session."
+
+      5. If skipped_sessions is non-empty, append a Skipped section:
+           Skipped:
+             • <session>  (<reason>)
+
+      6. Use the actual session names from the launched list (format: amp-<project>).
+         Number the launched list 1, 2, 3, … in order.
+
+      Output ONLY the instruction block. No preamble. No explanation.
+    output: instructions
+    timeout: 15
+    on_error: continue

@@ -5,7 +5,7 @@ bundle:
   description: Daily workflow commands — /brief, /dispatch, /eod
 
 includes:
-  - bundle: daily-flow:behaviors/daily-flow
+  - behavior: ./behaviors/daily-flow.yaml
 
 ---
 
