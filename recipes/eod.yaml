@@ -1,11 +1,316 @@
+# =============================================================================
+# CHANGELOG
+# =============================================================================
+#
+# v1.0.0 (2026-02-17):
+#   - NEW FEATURE: Full implementation replacing stub v0.1.0-stub
+#     * TASK-10: Enumerate open sessions from projector
+#     * TASK-11: Handle "finished" disposition - log outcome, mark complete
+#     * TASK-12: Handle "freeze" disposition - write CONTEXT-TRANSFER.md
+#     * TASK-13: Handle "overnight" disposition - launch self-driving session
+#     * Writes EOD timestamp to ~/.amplifier/projector/last_brief.json
+#     * Interactive workflow - prompts user for each session disposition
+#     * Graceful handling of missing projector data or empty task lists
+#
+# =============================================================================
+
 name: eod
-description: End-of-day cleanup — finish, freeze, or hand off all open sessions
-version: "0.1.0-stub"
+description: >
+  End-of-day cleanup - enumerate all open sessions and handle disposition
+  (finish, freeze, or overnight handoff). Updates projector state and writes
+  EOD timestamp for tomorrow's brief.
+version: "1.0.0"
+created: "2026-02-17T00:00:00Z"
+tags: ["daily-flow", "eod", "cleanup", "projector"]
+
+context:
+  open_sessions_raw: "none"
 
 steps:
-  - id: stub-eod
-    prompt: |
-      End-of-day cleanup is not yet fully implemented (TASK-10 through TASK-13 pending).
 
-      Output this placeholder message:
-      "EOD stub active. Full implementation pending — projector enumeration (TASK-10), finish/freeze/overnight dispositions (TASK-11-13)."
+  # ── Step 1: Query projector for open/in_progress tasks ─────────────────────
+  # Gets all tasks that need disposition at end of day.
+  - id: get-open-sessions
+    agent: foundation:explorer
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Query the projector for all open work that needs end-of-day disposition.
+
+      1. Call projector(operation="get_status") to get overall project status
+      2. For each project with status="active" or outcome_count > 0:
+         - Call projector(operation="list_tasks", project="<name>")
+         - Look for tasks with status in ["open", "in_progress", "blocked"]
+      3. Also check for any self-driving sessions still running:
+         - Look in ~/.amplifier/projects/*/sessions/ for recent session dirs
+         - Check if any have active processes (you can skip this for v1)
+
+      Output a structured list (plain text, not JSON):
+
+      PROJECT: <name>
+        TASK: <task_id> | <status> | <brief description from notes>
+        TASK: <task_id> | <status> | <brief description>
+
+      If no open tasks found, output exactly: "No open sessions"
+    output: open_sessions_raw
+    timeout: 30
+    on_error: continue
+
+  # ── Step 2: Interactive disposition for each session ───────────────────────
+  # Presents each open session to user and collects disposition choices.
+  # Returns structured data for the action steps.
+  - id: collect-dispositions
+    agent: foundation:zen-architect
+    provider_preferences:
+      - provider: anthropic
+        model: claude-sonnet-*
+      - provider: openai
+        model: gpt-4o
+    prompt: |
+      Present the open sessions to the user and collect disposition choices.
+
+      OPEN SESSIONS:
+      {{open_sessions_raw}}
+
+      ─── INSTRUCTIONS ─────────────────────────────────────────────────────────
+
+      If open_sessions_raw is "No open sessions" or empty:
+        Output exactly: {"finished": [], "frozen": [], "overnight": [], "none": true}
+        Then stop. Do not proceed.
+
+      Otherwise, present this to the user:
+
+      ════════════════════════════════════
+      END OF DAY - Open Sessions
+      ════════════════════════════════════
+
+      [List each project and task from open_sessions_raw]
+
+      For each task, what should I do?
+        f = finish (mark complete)
+        z = freeze (save state, resume tomorrow)
+        o = overnight (hand off to self-driving)
+        s = skip (leave as-is)
+
+      Reply with: <task_id>:<action> (one per line)
+      Example:
+        DISTRO-002:f
+        TUI-015:z
+        CORE-101:o
+
+      ════════════════════════════════════
+
+      Then WAIT FOR USER INPUT. Do not proceed until they respond.
+
+      Once the user responds, parse their input and output ONLY this JSON structure:
+      {
+        "finished": [{"project": "name", "task": "id"}],
+        "frozen": [{"project": "name", "task": "id"}],
+        "overnight": [{"project": "name", "task": "id"}],
+        "none": false
+      }
+
+      Rules:
+      - Match task IDs case-insensitively
+      - 'f' or 'finish' → finished list
+      - 'z' or 'freeze' → frozen list  
+      - 'o' or 'overnight' → overnight list
+      - 's' or 'skip' → omit from output
+      - If user says "all finish" or similar → put all in finished list
+
+      Output ONLY the JSON object. No preamble.
+    output: dispositions
+    parse_json: true
+    timeout: 300
+    on_error: continue
+
+  # ── Step 3: Process "finished" dispositions ────────────────────────────────
+  # Mark tasks complete and log outcomes to projector
+  - id: process-finished
+    agent: foundation:explorer
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Process all "finished" tasks - mark complete and log outcomes.
+
+      DISPOSITIONS:
+      {{dispositions}}
+
+      For each item in dispositions.finished:
+        1. Ask user for brief outcome summary (or derive from task notes)
+           Format: "What was accomplished for <project>/<task>?"
+        2. Call projector(operation="log_outcome", data={
+             "project": "<project>",
+             "task_id": "<task>",
+             "outcome": "<summary>",
+             "status": "completed"
+           })
+        3. Call projector(operation="update_task", project="<project>", data={
+             "task_id": "<task>",
+             "status": "completed"
+           })
+
+      Output a summary:
+      ✓ Completed <project>/<task>: <outcome>
+      ✓ Completed <project>/<task>: <outcome>
+
+      If finished list is empty, output: "No tasks marked finished"
+    output: finished_summary
+    timeout: 120
+    on_error: continue
+
+  # ── Step 4: Process "frozen" dispositions ──────────────────────────────────
+  # Write CONTEXT-TRANSFER.md for each frozen task
+  - id: process-frozen
+    agent: foundation:zen-architect
+    provider_preferences:
+      - provider: anthropic
+        model: claude-sonnet-*
+      - provider: openai
+        model: gpt-4o
+    prompt: |
+      Process all "frozen" tasks - write CONTEXT-TRANSFER.md for each.
+
+      DISPOSITIONS:
+      {{dispositions}}
+
+      For each item in dispositions.frozen:
+        1. Call projector(operation="get_project", project="<project>") to get directory
+        2. If no directory found, derive as: /home/samschillace/dev/ANext/<project>
+        3. Ask user: "What's the current state and next steps for <project>/<task>?"
+        4. Generate a CONTEXT-TRANSFER.md with these sections:
+           # Context Transfer - <project>/<task>
+           
+           Generated: <timestamp>
+           
+           ## Current State
+           [User's summary of where things stand]
+           
+           ## Next Steps
+           [What needs to happen next]
+           
+           ## Blockers
+           [Any blockers or dependencies - "None" if clear]
+           
+           ## References
+           [Any relevant PR links, file paths, or session IDs]
+        
+        5. Use bash to write the file to <directory>/CONTEXT-TRANSFER.md
+        6. Call projector(operation="log_outcome", data={
+             "project": "<project>",
+             "task_id": "<task>",
+             "outcome": "Frozen - CONTEXT-TRANSFER.md written",
+             "status": "frozen"
+           })
+
+      Output a summary:
+      ❄ Frozen <project>/<task> → <directory>/CONTEXT-TRANSFER.md
+      ❄ Frozen <project>/<task> → <directory>/CONTEXT-TRANSFER.md
+
+      If frozen list is empty, output: "No tasks frozen"
+    output: frozen_summary
+    timeout: 180
+    on_error: continue
+
+  # ── Step 5: Process "overnight" dispositions ───────────────────────────────
+  # Launch self-driving sessions for overnight work
+  - id: process-overnight
+    agent: foundation:explorer
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Process all "overnight" tasks - launch self-driving sessions.
+
+      DISPOSITIONS:
+      {{dispositions}}
+
+      For each item in dispositions.overnight:
+        1. Call projector(operation="get_project", project="<project>") to get directory
+        2. If no directory found, derive as: /home/samschillace/dev/ANext/<project>
+        3. Ask user: "What instruction for the overnight session on <project>/<task>?"
+        4. Use bash to launch a self-driving session:
+           cd <directory>
+           nohup amplifier --bundle self-driving \
+             --context "Task: <task>. Instruction: <user_instruction>" \
+             > /tmp/overnight-<task>.log 2>&1 &
+           echo $!
+        5. Capture the PID and log to projector:
+           projector(operation="log_outcome", data={
+             "project": "<project>",
+             "task_id": "<task>",
+             "outcome": "Handed off to overnight session (PID: <pid>)",
+             "status": "overnight",
+             "session_pid": "<pid>"
+           })
+
+      Output a summary:
+      🌙 Overnight <project>/<task> → session PID <pid>
+      🌙 Overnight <project>/<task> → session PID <pid>
+
+      If overnight list is empty, output: "No tasks handed off overnight"
+
+      Note: This is v1 - the self-driving launch is simplified. May need refinement.
+    output: overnight_summary
+    timeout: 180
+    on_error: continue
+
+  # ── Step 6: Present final summary ──────────────────────────────────────────
+  - id: present-summary
+    agent: foundation:zen-architect
+    mode: ANALYZE
+    provider_preferences:
+      - provider: anthropic
+        model: claude-haiku-*
+      - provider: openai
+        model: gpt-4o-mini
+    prompt: |
+      Present the final EOD summary.
+
+      FINISHED:
+      {{finished_summary}}
+
+      FROZEN:
+      {{frozen_summary}}
+
+      OVERNIGHT:
+      {{overnight_summary}}
+
+      Output this exact format:
+
+      ════════════════════════════════════
+      END OF DAY COMPLETE
+      ════════════════════════════════════
+
+      [Insert finished_summary content]
+
+      [Insert frozen_summary content]
+
+      [Insert overnight_summary content]
+
+      ════════════════════════════════════
+      Tomorrow's brief will reflect these dispositions.
+      ════════════════════════════════════
+    output: eod_summary
+    timeout: 10
+    on_error: continue
+
+  # ── Step 7: Write EOD timestamp ────────────────────────────────────────────
+  # Records EOD timestamp for tomorrow's morning brief to use as cutoff
+  - id: write-timestamp
+    type: bash
+    command: |
+      mkdir -p ~/.amplifier/projector
+      echo '{"timestamp": "'$(date -u +%Y-%m-%dT%H:%M:%SZ)'", "type": "eod"}' \
+        > ~/.amplifier/projector/last_brief.json
+      echo "✓ EOD timestamp written"
+    timeout: 5
+    on_error: continue
