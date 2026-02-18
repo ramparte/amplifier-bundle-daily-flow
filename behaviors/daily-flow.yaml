@@ -3,6 +3,19 @@ bundle:
   version: 0.1.0
   description: Registers recipes tool and context for daily flow commands
 
+# Mode hook to discover daily-flow modes (brief, dispatch, eod, idea)
+hooks:
+  - module: hooks-mode
+    source: git+https://github.com/microsoft/amplifier-bundle-modes@main#subdirectory=modules/hooks-mode
+    config:
+      search_paths:
+        - "@daily-flow:modes"
+
 tools:
   - module: tool-recipes
     source: git+https://github.com/microsoft/amplifier-bundle-recipes@main#subdirectory=modules/tool-recipes
+  # Mode tool for programmatic mode transitions
+  - module: tool-mode
+    source: git+https://github.com/microsoft/amplifier-bundle-modes@main#subdirectory=modules/tool-mode
+    config:
+      gate_policy: "warn"
