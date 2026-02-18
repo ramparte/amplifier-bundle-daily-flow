@@ -1,0 +1,17 @@
+name: dispatch
+description: Task dispatch stub — launches tmux sessions for specified items (wiring in TASK-08/09)
+version: "0.1.0-stub"
+
+steps:
+  - name: stub-dispatch
+    instruction: |
+      Dispatch is not yet fully wired (TASK-08/09 pending).
+
+      For now, output what WOULD be dispatched:
+      "Would dispatch the following items in parallel tmux sessions: {{ context.items }}"
+
+      The full implementation will:
+      1. Resolve each item to a project directory via projector
+      2. Load CONTEXT-TRANSFER.md for that project
+      3. Run: tmux new-session -d -s amp-dispatch-N -c <dir> "amplifier"
+      4. Output attach instructions

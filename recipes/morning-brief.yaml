@@ -1,0 +1,35 @@
+name: morning-brief
+description: Morning briefing stub — synthesizes daily priorities (data sources wired in subsequent tasks)
+version: "0.1.0-stub"
+
+steps:
+  - name: output-briefing
+    instruction: |
+      Output the following morning briefing. This is a stub — real data will replace each section as it gets wired in.
+
+      Present this output clearly and exactly:
+
+      ════════════════════════════════════
+      MORNING BRIEFING  (stub v0.1)
+      ════════════════════════════════════
+
+      OVERNIGHT
+        No overnight sessions tracked yet.
+        (wire: session-sync → TASK-05)
+
+      NOTIFICATIONS
+        Notifications not yet wired.
+        (wire: attention-firewall → TASK-03)
+
+      TODAY
+        Tasks not yet wired.
+        (wire: projector → TASK-04)
+
+      PARKED IDEAS
+        Parking lot not yet wired.
+        (wire: dev-memory → TASK-07)
+
+      ════════════════════════════════════
+      Daily flow v0.1 — stub mode active.
+      Run /brief again once data sources are wired.
+      ════════════════════════════════════

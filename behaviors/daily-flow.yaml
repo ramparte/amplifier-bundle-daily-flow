@@ -1,0 +1,12 @@
+bundle:
+  name: daily-flow-behavior
+  version: 0.1.0
+  description: Registers recipes tool and context for daily flow commands
+
+tools:
+  - module: tool-recipes
+    source: git+https://github.com/microsoft/amplifier-bundle-recipes@main#subdirectory=modules/tool-recipes
+
+context:
+  include:
+    - daily-flow:context/instructions.md
