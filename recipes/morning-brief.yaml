@@ -242,7 +242,7 @@ steps:
       • Do NOT add any text outside the two ════ border lines
     output: morning_brief
     timeout: 25
-    on_error: stop
+    on_error: fail
 
   # ── Step 6: Build structured brief items for /dispatch ────────────────────────
   # Parses the numbered TODAY items from morning_brief into a JSON array.
