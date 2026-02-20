@@ -19,32 +19,50 @@ Pattern:
 tmux new-session -d -s amp-dispatch-N -c <project_dir> "amplifier"
 ```
 
-## Current Task
-TASK-03+04+05+07: Wire all data sources into morning-brief.yaml recipe
+## Build Status (2026-02-17)
 
-### Data Sources
-| Section | Tool | Operation | Notes |
-|---|---|---|---|
-| NOTIFICATIONS | attention_firewall | timeframe, hours=24 | SQLite at /mnt/c/Users/samschillace/.attention-firewall/notifications.db |
-| TODAY | projector | get_status, list_tasks | Active/in-progress tasks |
-| OVERNIGHT | projector | log_outcome + recent sessions | Tasks completed/stuck since last EOD |
-| PARKED IDEAS | dev-memory:memory-retrieval | Search for parking-lot tag | Match against open projects for relevance |
+All Phase 1 tasks built and structurally validated. **Live test pending.**
 
-### Recipe Architecture
-Multi-step flat recipe, each step accumulates context:
-1. get-notifications → attention_firewall
-2. get-tasks → projector
-3. get-overnight → projector outcomes
-4. get-parked-ideas → dev-memory:memory-retrieval sub-agent
-5. synthesize-brief → LLM synthesizes all into compact output
+### What was built
 
-## Open Items
-- [ ] TASK-03+04+05+07: Recipe wiring (in progress)
-- [ ] TASK-06: Parking lot /idea capture command  
-- [ ] TASK-08+09: /dispatch tmux implementation
-- [ ] TASK-10-13: /eod implementation
-- [ ] TASK-14: Projector outcome auto-wiring
-- [ ] TASK-15: End-to-end test
+| Command | File | Status |
+|---|---|---|
+| `/brief` | `modes/brief.md` + `recipes/morning-brief.yaml` | Structurally valid |
+| `/dispatch` | `modes/dispatch.md` + `recipes/dispatch.yaml` | Structurally valid |
+| `/eod` | `modes/eod.md` (conversational) | Structurally valid |
+| `/idea` | `modes/idea.md` | Structurally valid |
+
+### Structural validation results
+- All 4 YAML files: OK
+- All 4 mode frontmatter: OK (shortcut + mode tool in safe lists + @ prefix on recipe paths)
+- bundle.md include syntax: `behavior: ./behaviors/daily-flow.yaml` ✓
+- my-amplifier integration: `bundle: ~/dev/ANext/amplifier-bundle-daily-flow` ✓
+- Git: 3 commits (scaffold → bug fixes → idea+eod)
+
+### TASK-14 status: already done
+hooks-projector has a `session:end` hook that auto-logs outcomes.jsonl.
+Already wired via my-amplifier → projector bundle → projector-policy behavior.
+Summary quality is terse (session ID prefix) unless /eod logs explicitly.
+
+### Known issues from antagonistic review (all fixed)
+- ✓ mode tool added to all mode files
+- ✓ @ prefix added to recipe paths  
+- ✓ bundle.md include syntax fixed (behavior: not bundle:)
+- ✓ duplicate context include removed
+- ✓ {{session.started}} → explicit date capture step
+- ✓ mode: ANALYZE step key removed
+- ✓ synthesize-brief on_error: stop
+
+## Next: Live Test (TASK-15)
+
+Shadow testing not yet performed. Before saying "done":
+1. Start amplifier: `cd ~/dev/ANext && amplifier`
+2. Type `/brief` → should activate brief mode and run morning-brief.yaml
+3. Type `/idea test idea` → should write to dev-memory and return fit suggestion
+4. Type `/dispatch 1` → should read last_brief_items.json (or say "run /brief first")
+5. Type `/eod` → should show tmux session list + ask for dispositions
+
+If bundle fails to load, check: `amplifier --doctor` or look at bundle load errors.
 
 ## Known Constraints
 - WSL2 environment

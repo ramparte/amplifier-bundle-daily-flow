@@ -40,8 +40,10 @@ Escape any quotes in the idea text before substituting.
 
 **3. Evaluate fit** (fast — one LLM call): Call `projector(operation="get_status")`, scan the active project names. Does this idea map to an active project? Pick the best match or say "no obvious fit."
 
-**4. Output one-line reply** (keep it short):
+**4.** Call `mode(operation="clear")`.
+
+**5. Output one-line reply** (keep it short):
 - `✓ Captured [NEXT_ID] — fits: amplifier-tui`
 - `✓ Captured [NEXT_ID] — parked for later (no active project match)`
 
-**5.** Call `mode(operation="clear")`.
+CRITICAL: Call mode(clear) BEFORE outputting the reply text. Text combined with tool calls in the same response is silently dropped by the orchestrator.
